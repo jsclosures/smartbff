@@ -1,0 +1,104 @@
+{
+  "allowedMethods": ["GET", "POST", "DELETE", "OPTIONS"],
+  "requestLimits": {
+    "maxQueryBytes": 4096,
+    "maxParams": 24,
+    "maxValueLength": 1024
+  },
+  "cors": {
+    "enabled": true,
+    "allowOrigins": ["*"],
+    "allowMethods": ["GET", "POST", "DELETE", "OPTIONS"],
+    "allowHeaders": ["*"],
+    "exposeHeaders": [],
+    "allowCredentials": false,
+    "maxAgeSeconds": 3600
+  },
+  "parameters": {
+    "q": {
+      "type": "query",
+      "maxLength": 512
+    },
+    "start": {
+      "type": "integer",
+      "min": 0,
+      "max": 10000,
+      "default": 0,
+      "overflow": "clamp",
+      "maxLength": 10
+    },
+    "rows": {
+      "type": "integer",
+      "min": 0,
+      "max": 100,
+      "default": 10,
+      "overflow": "clamp",
+      "maxLength": 10
+    },
+    "wt": {
+      "type": "enum",
+      "maxLength": 16,
+      "allowedValues": ["json", "xml", "csv", "javabin"]
+    },
+    "fl": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "sort": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "fq": {
+      "type": "query",
+      "maxLength": 1024,
+      "repeatable": true
+    },
+    "facet": {
+      "type": "boolean",
+      "maxLength": 5,
+      "allowedValues": ["true", "false", "on", "off", "yes", "no", "1", "0"]
+    },
+    "facet.field": {
+      "type": "string",
+      "maxLength": 256,
+      "repeatable": true
+    },
+    "facet.query": {
+      "type": "query",
+      "maxLength": 1024,
+      "repeatable": true
+    },
+    "facet.limit": {
+      "type": "integer",
+      "min": 0,
+      "max": 1000,
+      "maxLength": 8
+    },
+    "facet.mincount": {
+      "type": "integer",
+      "min": 0,
+      "max": 1000000,
+      "maxLength": 8
+    },
+    "facet.missing": {
+      "type": "boolean",
+      "maxLength": 5,
+      "allowedValues": ["true", "false", "on", "off", "yes", "no", "1", "0"]
+    },
+    "facet.offset": {
+      "type": "integer",
+      "min": 0,
+      "max": 10000,
+      "maxLength": 8
+    },
+    "facet.sort": {
+      "type": "enum",
+      "maxLength": 8,
+      "allowedValues": ["count", "index"]
+    },
+    "facet.prefix": {
+      "type": "string",
+      "maxLength": 256
+    }
+  }
+}
