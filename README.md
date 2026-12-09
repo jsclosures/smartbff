@@ -96,6 +96,52 @@ does not allow credentials, and caches preflight for 3600 seconds.
 `PROXY_DISABLED_METHODS` can further restrict the method list and removes
 disabled verbs from the preflight advertisement.
 
+### Local Docker test
+
+The repository Dockerfile builds the BFF variant and includes `allowed.json`.
+From the `java-reverse-proxy/` directory, build the image:
+
+```bash
+docker build -t appbff:local .
+```
+
+Run it on port 8080 and point it at a Fusion/SOLR instance running on your host.
+On Linux, add the host-gateway mapping; Docker Desktop users can usually omit
+that option:
+
+```bash
+docker run --rm --name appbff-local \
+  --add-host=host.docker.internal:host-gateway \
+  -p 8080:8080 \
+  -e TARGET_URL=http://host.docker.internal:8983 \
+  -v "$PWD/allowed.json:/app/allowed.json:ro" \
+  appbff:local
+```
+
+Make sure the target service is reachable from Docker (including host firewall
+rules); a service bound only to the host's loopback interface may not be
+reachable. If the target is another container, put both containers on the same
+Docker network and set `TARGET_URL` to that container's network name instead.
+The optional bind mount lets you test edits to `allowed.json`; restart the BFF
+container after changing the file because it is loaded at startup.
+
+In another terminal, check health and make a sample SOLR request:
+
+```bash
+curl -i http://localhost:8080/healthcheck
+curl -iG \
+  --data-urlencode 'q=*:*' \
+  --data-urlencode 'rows=1000' \
+  http://localhost:8080/solr/mycollection/select
+```
+
+The second request demonstrates the configured `rows` maximum being enforced.
+The path and parameters must match the upstream deployment and the
+`allowed.json` allowlist. Use Ctrl+C to stop the foreground container. For a
+backend that requires Basic Auth, pass `TARGET_BASIC_AUTH_USER` and
+`TARGET_BASIC_AUTH_PASSWORD` from your local secret manager; do not put real
+credentials in the image or commit them.
+
 The EKS deployment sets the JVM system properties `target.url.file` and
 `target.authkey.file` to mounted secret-file paths. The target URL file contains
 the upstream URL; the authkey file contains a pre-encoded Base64

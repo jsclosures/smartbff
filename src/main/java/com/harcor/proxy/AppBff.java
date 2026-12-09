@@ -33,7 +33,8 @@ import java.util.concurrent.Executors;
  * validates every query parameter against an allowlist, and enforces query-size,
  * parameter-count, value-size, and paging limits before delegating accepted
  * requests to the shared proxy handler. Its CORS policy is also loaded from the
- * same {@code allowed.json} configuration.
+ * same {@code allowed.json} configuration. Upstream response bodies are passed
+ * back to clients as bytes; the BFF does not parse or rewrite response content.
  */
 public final class AppBff {
     private static final ObjectMapper JSON = JsonMapper.builder()

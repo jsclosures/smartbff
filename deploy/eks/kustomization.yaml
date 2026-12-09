@@ -4,7 +4,6 @@ kind: Kustomization
 namespace: appbff
 
 resources:
-  - namespace.yaml
   - deployment.yaml
   - service.yaml
 

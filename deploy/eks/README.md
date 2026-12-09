@@ -83,6 +83,14 @@ Before applying, replace `appbff:latest` in `deployment.yaml` with `$IMAGE_URI`.
 
 ## 3. Apply to an existing EKS cluster
 
+Create the `appbff` namespace before creating its upstream Secret or applying
+these resources. The namespace is intentionally not part of the application
+Kustomize bundle so a CI role can be limited to the `appbff` namespace:
+
+```bash
+kubectl create namespace appbff --dry-run=client -o yaml | kubectl apply -f -
+```
+
 Configure `kubectl` for the intended EKS cluster, then verify the selected
 context before applying:
 
@@ -92,6 +100,89 @@ kubectl config current-context
 kubectl apply -k deploy/eks
 kubectl -n appbff rollout status deployment/appbff
 ```
+
+## Deploy from GitLab CI to EKS
+
+The repository-root `.gitlab-ci.yml` runs the AppBff Maven tests for branch
+pipelines. On the default branch it also builds and pushes an `amd64` image to
+ECR, then deploys that immutable commit-tagged image to the existing EKS cluster.
+The pipeline does not create AWS resources, the namespace, the upstream Secret,
+or the ALB. Complete the one-time setup below first.
+
+### GitLab runner requirements
+
+- Enable a Docker executor with privileged mode so the image job can use
+  Docker-in-Docker.
+- Use a Linux `amd64` runner. The pipeline builds an `amd64` image.
+- Protect the default branch and configure the AWS role variable as a protected
+  CI/CD variable if deployment must only run from protected refs.
+
+### Configure GitLab variables
+
+Add these CI/CD variables under **Settings → CI/CD → Variables**:
+
+| Variable | Value |
+| --- | --- |
+| `AWS_ROLE_ARN` | ARN of the IAM role GitLab may assume through OIDC |
+| `AWS_REGION` | Region containing the ECR repository and EKS cluster |
+| `EKS_CLUSTER_NAME` | Name of the existing EKS cluster |
+| `ECR_REPOSITORY` | Optional; defaults to `appbff` |
+
+Do not add long-lived AWS access keys. The jobs request a short-lived AWS
+session using GitLab's OIDC ID token. Configure the IAM role trust policy for
+the GitLab OIDC provider and restrict its `sub` condition to this project and
+the intended branch, for example:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": {
+    "Federated": "arn:aws:iam::123456789012:oidc-provider/gitlab.com"
+  },
+  "Action": "sts:AssumeRoleWithWebIdentity",
+  "Condition": {
+    "StringEquals": {
+      "gitlab.com:aud": "sts.amazonaws.com",
+      "gitlab.com:sub": "project_path:GROUP/PROJECT:ref_type:branch:ref:main"
+    }
+  }
+}
+```
+
+Replace the account ID, group, project, and branch with your actual values.
+For GitLab Self-Managed, use its OIDC issuer and provider URL instead of
+`gitlab.com`.
+
+### Configure AWS permissions
+
+The IAM role needs permission to authenticate and push image layers to the
+existing ECR repository (`ecr:GetAuthorizationToken`,
+`ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`,
+`ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, and `ecr:PutImage`), and
+`eks:DescribeCluster` for the target cluster. Create the ECR repository once
+before running the pipeline:
+
+```bash
+aws ecr create-repository --repository-name appbff --region "$AWS_REGION"
+```
+
+Also grant the role Kubernetes access to the `appbff` namespace. Prefer an EKS
+access entry associated with `AmazonEKSEditPolicy` scoped to namespace `appbff`,
+or an equivalent namespace-scoped Kubernetes RBAC role. The namespace must
+already exist. The pipeline does not manage Kubernetes Secrets, so create
+`appbff-upstream-config` through your vault integration before the first deploy.
+
+### Run and verify
+
+Push to the default branch. GitLab will run tests, build and push
+`<account>.dkr.ecr.<region>.amazonaws.com/appbff:<commit-sha>`, then update the
+Deployment and wait for its rollout. Check **Build → Pipelines** for job output.
+The pipeline prints deployment and Service status, but never prints upstream
+Secret contents.
+
+The ALB remains a separate, one-time setup. Follow [Create the ALB Ingress](#5-create-the-alb-ingress)
+after the application is healthy. Subsequent default-branch commits update the
+Deployment without recreating the ALB.
 
 ## 4. Install the AWS Load Balancer Controller
 
