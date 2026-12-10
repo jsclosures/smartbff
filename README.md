@@ -117,6 +117,11 @@ does not allow credentials, and caches preflight for 3600 seconds.
 `PROXY_DISABLED_METHODS` can further restrict the method list and removes
 disabled verbs from the preflight advertisement.
 
+### AppBff user guide
+
+For an end-user walkthrough covering local setup, requests, policy settings,
+response behavior, Docker, and EKS, see [`USER_GUIDE.md`](USER_GUIDE.md).
+
 ### Local Docker test
 
 The repository Dockerfile builds the BFF variant and includes `allowed.json`.
