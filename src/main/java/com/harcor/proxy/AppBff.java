@@ -30,6 +30,7 @@ import java.util.concurrent.Executors;
  * BFF-style entry point for the Java reverse proxy.
  *
  * <p>Unlike {@link App}, this entry point loads its HTTP method allowlist,
+ * URL path prefixes, and client request-header allowlist from configuration,
  * validates every query parameter against an allowlist, and enforces query-size,
  * parameter-count, value-size, and paging limits before delegating accepted
  * requests to the shared proxy handler. Its CORS policy is also loaded from the
@@ -45,6 +46,9 @@ public final class AppBff {
     private static final Set<String> CORS_FIELDS = Set.of(
             "enabled", "allowOrigins", "allowMethods", "allowHeaders", "exposeHeaders",
             "allowCredentials", "maxAgeSeconds");
+    private static final Set<String> HOP_BY_HOP_REQUEST_HEADERS = Set.of(
+            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+            "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length");
 
     private AppBff() {
     }
@@ -71,7 +75,8 @@ public final class AppBff {
         }
 
         App.ProxyHandler proxyHandler = new App.ProxyHandler(
-                cfg, App.buildClient(cfg), pagingPolicy, bffPolicy.cors);
+                cfg, App.buildClient(cfg), pagingPolicy, bffPolicy.cors,
+                bffPolicy.forwardedRequestHeaders);
         server.createContext("/", new BffHandler(bffPolicy, proxyHandler, cfg.disabledMethods));
         server.setExecutor(Executors.newFixedThreadPool(cfg.workerThreads));
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -88,6 +93,8 @@ public final class AppBff {
     static final class BffParameterPolicy {
         final Map<String, ParameterRule> parameters;
         final List<String> allowedMethods;
+        final List<String> allowedPathPrefixes;
+        final Set<String> forwardedRequestHeaders;
         final int maxQueryBytes;
         final int maxParams;
         final int maxValueLength;
@@ -96,6 +103,8 @@ public final class AppBff {
         private BffParameterPolicy(
                 Map<String, ParameterRule> parameters,
                 List<String> allowedMethods,
+                List<String> allowedPathPrefixes,
+                Set<String> forwardedRequestHeaders,
                 int maxQueryBytes,
                 int maxParams,
                 int maxValueLength,
@@ -108,6 +117,8 @@ public final class AppBff {
             }
             this.parameters = Collections.unmodifiableMap(new HashMap<>(parameters));
             this.allowedMethods = List.copyOf(allowedMethods);
+            this.allowedPathPrefixes = List.copyOf(allowedPathPrefixes);
+            this.forwardedRequestHeaders = Set.copyOf(forwardedRequestHeaders);
             this.maxQueryBytes = maxQueryBytes;
             this.maxParams = maxParams;
             this.maxValueLength = maxValueLength;
@@ -128,6 +139,8 @@ public final class AppBff {
                 App.CorsSettings cors = parseCors(requiredObject(root, "cors"));
                 List<String> allowedMethods = normalizeCorsTokens(
                         stringArray(root, "allowedMethods", false), true, false, "allowedMethods");
+                List<String> allowedPathPrefixes = parseAllowedPathPrefixes(root);
+                Set<String> forwardedRequestHeaders = parseForwardedRequestHeaders(root);
                 if (!allowedMethods.contains("GET") || (cors.enabled && !allowedMethods.contains("OPTIONS"))) {
                     throw new IllegalArgumentException("'allowedMethods' must include GET"
                             + (cors.enabled ? " and OPTIONS for health checks and CORS preflight" : " for health checks"));
@@ -157,7 +170,8 @@ public final class AppBff {
                 requirePagingRule(parameters, "start");
                 requirePagingRule(parameters, "rows");
                 return new BffParameterPolicy(
-                        parameters, allowedMethods, maxQueryBytes, maxParams, maxValueLength, cors);
+                        parameters, allowedMethods, allowedPathPrefixes, forwardedRequestHeaders,
+                        maxQueryBytes, maxParams, maxValueLength, cors);
             } catch (IOException | IllegalArgumentException e) {
                 throw new IllegalStateException(
                         "Cannot load BFF parameter configuration from " + path + ": " + e.getMessage(), e);
@@ -170,6 +184,73 @@ public final class AppBff {
                 throw new IllegalArgumentException("'" + name + "' must be a JSON object");
             }
             return value;
+        }
+
+        private static List<String> parseAllowedPathPrefixes(JsonNode root) {
+            List<String> configured = stringArray(root, "allowedPathPrefixes", true);
+            List<String> normalized = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            for (String prefix : configured) {
+                URI path;
+                try {
+                    path = URI.create(prefix);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("invalid URL path prefix: " + prefix, e);
+                }
+                if (!prefix.startsWith("/")
+                        || path.isAbsolute()
+                        || path.getRawAuthority() != null
+                        || path.getRawQuery() != null
+                        || path.getRawFragment() != null
+                        || !prefix.equals(path.getRawPath())
+                        || prefix.contains("//")
+                        || prefix.indexOf('\\') >= 0
+                        || hasDotSegments(path.getPath())) {
+                    throw new IllegalArgumentException(
+                            "'allowedPathPrefixes' entries must be absolute URL paths without query, fragment, "
+                                    + "duplicate slashes, backslashes, or dot segments: " + prefix);
+                }
+                String canonical = prefix;
+                while (canonical.length() > 1 && canonical.endsWith("/")) {
+                    canonical = canonical.substring(0, canonical.length() - 1);
+                }
+                if (!seen.add(canonical)) {
+                    throw new IllegalArgumentException(
+                            "'allowedPathPrefixes' must not contain duplicates: " + prefix);
+                }
+                normalized.add(canonical);
+            }
+            return List.copyOf(normalized);
+        }
+
+        private static Set<String> parseForwardedRequestHeaders(JsonNode root) {
+            List<String> configured = stringArray(root, "forwardedRequestHeaders", true);
+            Set<String> normalized = new HashSet<>();
+            for (String header : configured) {
+                String name = header.toLowerCase(Locale.ROOT);
+                if (!header.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")) {
+                    throw new IllegalArgumentException(
+                            "invalid header name in 'forwardedRequestHeaders': " + header);
+                }
+                if (HOP_BY_HOP_REQUEST_HEADERS.contains(name)) {
+                    throw new IllegalArgumentException(
+                            "hop-by-hop and transport headers cannot be allowlisted: " + header);
+                }
+                if (!normalized.add(name)) {
+                    throw new IllegalArgumentException(
+                            "'forwardedRequestHeaders' must not contain duplicate names: " + header);
+                }
+            }
+            return Set.copyOf(normalized);
+        }
+
+        private static boolean hasDotSegments(String path) {
+            for (String segment : path.split("/", -1)) {
+                if (".".equals(segment) || "..".equals(segment)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static int positiveInt(JsonNode parent, String name) {
@@ -333,6 +414,34 @@ public final class AppBff {
                     true);
         }
 
+        /** Match path prefixes only at URL path-segment boundaries. */
+        boolean allowsPath(String rawPath) {
+            if (allowedPathPrefixes.isEmpty()) {
+                return true;
+            }
+            if (rawPath == null) {
+                return false;
+            }
+            final String decodedPath;
+            try {
+                decodedPath = URI.create(rawPath).getPath();
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+            if (decodedPath == null || hasDotSegments(decodedPath)) {
+                return false;
+            }
+            for (String prefix : allowedPathPrefixes) {
+                if ("/".equals(prefix)) {
+                    return decodedPath.startsWith("/");
+                }
+                if (rawPath.equals(prefix) || rawPath.startsWith(prefix + "/")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /** Returns {@code null} when valid, otherwise a safe client-facing rejection reason. */
         String validate(String rawQuery) {
             if (rawQuery == null || rawQuery.isEmpty()) {
@@ -404,6 +513,8 @@ public final class AppBff {
         @Override
         public String toString() {
             return "BffParameterPolicy{allowedParams=" + parameters.keySet()
+                    + ", allowedPathPrefixes=" + allowedPathPrefixes
+                    + ", forwardedRequestHeaders=" + forwardedRequestHeaders
                     + ", maxQueryBytes=" + maxQueryBytes
                     + ", maxParams=" + maxParams
                     + ", maxValueLength=" + maxValueLength + "}";
@@ -570,6 +681,11 @@ public final class AppBff {
                     && "OPTIONS".equals(method)
                     && exchange.getRequestHeaders().getFirst("Origin") != null
                     && exchange.getRequestHeaders().getFirst("Access-Control-Request-Method") != null;
+            if (!localHealthCheck && !policy.allowsPath(path)) {
+                App.writeJson(exchange, 404, "{\"error\":\"URL path is not allowed\"}");
+                exchange.close();
+                return;
+            }
             if (!localHealthCheck && !corsPreflight
                     && (!policy.allowedMethods.contains(method) || disabledMethods.contains(method))) {
                 exchange.getResponseHeaders().set("Allow", allowedMethodsHeader());

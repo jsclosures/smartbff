@@ -63,6 +63,26 @@ class BffHttpMethodTest {
                     unsupportedResponse.headers().firstValue("Allow").orElse(null));
             assertEquals("{\"error\":\"Method not allowed\",\"method\":\"PUT\"}",
                     unsupportedResponse.body());
+
+            for (String path : List.of("/", "/selective", "/solr/easy/select")) {
+                HttpRequest disallowedPathRequest = HttpRequest.newBuilder(
+                                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + path))
+                        .GET()
+                        .build();
+                HttpResponse<String> disallowedPathResponse = client.send(
+                        disallowedPathRequest, HttpResponse.BodyHandlers.ofString());
+                assertEquals(404, disallowedPathResponse.statusCode(), path + " should be rejected");
+                assertEquals("{\"error\":\"URL path is not allowed\"}", disallowedPathResponse.body());
+            }
+
+            HttpRequest healthRequest = HttpRequest.newBuilder(
+                            URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/healthcheck"))
+                    .GET()
+                    .build();
+            HttpResponse<String> healthResponse = client.send(
+                    healthRequest, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, healthResponse.statusCode(),
+                    "the local health endpoint should remain available outside the configured prefixes");
         } finally {
             server.stop(0);
         }

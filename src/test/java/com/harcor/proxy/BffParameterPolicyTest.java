@@ -6,11 +6,17 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class BffParameterPolicyTest {
+    @TempDir
+    Path tempDir;
+
     private AppBff.BffParameterPolicy policy() {
         return AppBff.BffParameterPolicy.load(Path.of("allowed.json"));
     }
@@ -35,6 +41,40 @@ class BffParameterPolicyTest {
     @Test
     void loadsAllowedHttpMethodsFromAllowedJson() {
         assertEquals(List.of("GET", "POST", "DELETE", "OPTIONS"), policy().allowedMethods);
+    }
+
+    @Test
+    void allowsConfiguredPathPrefixOnlyAtSegmentBoundaries() {
+        AppBff.BffParameterPolicy policy = policy();
+        assertTrue(policy.allowsPath("/select"));
+        assertTrue(policy.allowsPath("/select/facet"));
+        assertFalse(policy.allowsPath("/"));
+        assertFalse(policy.allowsPath("/selective"));
+        assertFalse(policy.allowsPath("/solr/easy/select"));
+        assertFalse(policy.allowsPath("/select/%2e%2e/admin"));
+    }
+
+    @Test
+    void loadsClientRequestHeaderAllowlistCaseInsensitively() {
+        AppBff.BffParameterPolicy policy = policy();
+        assertTrue(policy.forwardedRequestHeaders.contains("accept"));
+        assertTrue(policy.forwardedRequestHeaders.contains("content-type"));
+        assertFalse(policy.forwardedRequestHeaders.contains("authorization"));
+    }
+
+    @Test
+    void emptyPathPrefixListAllowsAnyPath() throws IOException {
+        String config = Files.readString(Path.of("allowed.json"))
+                .replace("\"allowedPathPrefixes\": [\"/select\"]", "\"allowedPathPrefixes\": []");
+        Path configFile = tempDir.resolve("allowed-empty-paths.json");
+        Files.writeString(configFile, config);
+
+        AppBff.BffParameterPolicy policy = AppBff.BffParameterPolicy.load(configFile);
+
+        assertTrue(policy.allowedPathPrefixes.isEmpty());
+        assertTrue(policy.allowsPath("/"));
+        assertTrue(policy.allowsPath("/solr/easy/select"));
+        assertTrue(policy.allowsPath("/any/other/path"));
     }
 
     @Test

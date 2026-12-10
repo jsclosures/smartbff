@@ -748,16 +748,27 @@ public class App {
         private final HttpClient client;
         private final ParameterPolicy policy;
         private final CorsSettings cors;
+        private final Set<String> requestHeaderAllowlist;
 
         ProxyHandler(Config cfg, HttpClient client, ParameterPolicy policy) {
             this(cfg, client, policy, CorsSettings.fromConfig(cfg));
         }
 
         ProxyHandler(Config cfg, HttpClient client, ParameterPolicy policy, CorsSettings cors) {
+            this(cfg, client, policy, cors, null);
+        }
+
+        ProxyHandler(
+                Config cfg,
+                HttpClient client,
+                ParameterPolicy policy,
+                CorsSettings cors,
+                Set<String> requestHeaderAllowlist) {
             this.cfg = cfg;
             this.client = client;
             this.policy = policy;
             this.cors = cors;
+            this.requestHeaderAllowlist = requestHeaderAllowlist;
         }
 
         @Override
@@ -876,7 +887,12 @@ public class App {
 
         private void copyRequestHeaders(HttpExchange exchange, HttpRequest.Builder up) {
             exchange.getRequestHeaders().forEach((name, values) -> {
-                if (name == null || HOP_BY_HOP.contains(name.toLowerCase(Locale.ROOT))) {
+                if (name == null) {
+                    return;
+                }
+                String normalizedName = name.toLowerCase(Locale.ROOT);
+                if (HOP_BY_HOP.contains(normalizedName)
+                        || (requestHeaderAllowlist != null && !requestHeaderAllowlist.contains(normalizedName))) {
                     return;
                 }
                 for (String v : values) {

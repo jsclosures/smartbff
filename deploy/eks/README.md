@@ -274,8 +274,15 @@ kubectl -n appbff port-forward service/appbff 8080:80
 curl http://localhost:8080/healthcheck
 ```
 
-`allowed.json` is copied into the image at build time. Rebuild and redeploy the
-image after changing its query allowlist, limits, or CORS settings. For a
+`allowed.json` is copied into the image at build time. Its
+`allowedPathPrefixes` array restricts client-facing paths; the default permits
+`/select` and paths below it. An empty array disables path filtering.
+`/healthz` and `/healthcheck` stay available for probes. The incoming client
+path is appended to the `TARGET_URL` base path.
+The `forwardedRequestHeaders` array separately controls which client headers
+reach Fusion/SOLR; it is not the same as `cors.allowHeaders`, which only affects
+browser preflight. Rebuild and redeploy the image after changing path prefixes,
+request headers, query rules, limits, or CORS settings. For a
 browser-based client, replace the default `allowOrigins: ["*"]` with the exact
 origins that should be permitted.
 

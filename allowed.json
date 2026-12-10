@@ -1,5 +1,14 @@
 {
   "allowedMethods": ["GET", "POST", "DELETE", "OPTIONS"],
+  "allowedPathPrefixes": ["/select"],
+  "forwardedRequestHeaders": [
+    "accept",
+    "content-type",
+    "if-modified-since",
+    "if-none-match",
+    "origin",
+    "user-agent"
+  ],
   "requestLimits": {
     "maxQueryBytes": 4096,
     "maxParams": 24,

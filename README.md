@@ -15,8 +15,10 @@ entirely through **environment variables** — nothing is hard-coded.
   - rejects non-numeric / negative values with `HTTP 400` (configurable),
   - clamps `rows` (and optionally `start`) to safe maximums so a client cannot
     request an unbounded result window.
-- **Forwards all request/response headers** (minus hop-by-hop headers) and adds
-  the standard reverse-proxy headers so the backend sees the real client:
+- **Forwards request/response headers** (minus hop-by-hop headers) and adds
+  standard reverse-proxy headers so the backend sees the client. `AppBff`
+  restricts client-supplied request headers to `forwardedRequestHeaders` in
+  `allowed.json`:
   - `X-Forwarded-For` — the originating client IP, chained onto any value the
     client already sent (e.g. `203.0.113.9, 198.51.100.7`),
   - `X-Real-IP` — the immediate client IP,
@@ -49,8 +51,8 @@ proxy itself, not forwarded upstream).
 
 ### BFF-style variant
 
-The alternate `AppBff` entry point loads its method allowlist, CORS policy, and
-query validation rules from `allowed.json` before starting. The JSON file defines request-wide limits and
+The alternate `AppBff` entry point loads its method and path allowlists, CORS
+policy, and query validation rules from `allowed.json` before starting. The JSON file defines request-wide limits and
 each allowed parameter's type, maximum length, numeric bounds, accepted values,
 and whether it can repeat. Unknown parameters, malformed names, duplicate
 single-value parameters, control characters, and invalid values are rejected
@@ -66,6 +68,25 @@ editing the file. Parameter rules use `type` (`query`, `string`, `integer`,
 `boolean`, or `enum`) and `maxLength`; integer rules also set `min`/`max`,
 optional `default`, and optional `overflow`. Enum and boolean rules list
 `allowedValues`, and `repeatable: true` permits multiple values for that key.
+
+The top-level `allowedPathPrefixes` array restricts the client-facing URL paths
+that can reach the target. The default `["/select"]` allows `/select` and paths
+below it, but rejects `/`, `/selective`, and other unrelated paths. Matching is
+case-sensitive and respects path-segment boundaries. Add more prefixes to allow
+additional routes. An empty array (`"allowedPathPrefixes": []`) disables path
+filtering. The local `/healthz` and `/healthcheck` endpoints remain available
+regardless of this list. These are paths requested from the BFF; the request
+path is appended to the upstream base path in `TARGET_URL`.
+
+The top-level `forwardedRequestHeaders` array independently controls which
+client-supplied headers are copied to Fusion/SOLR. It is separate from
+`cors.allowHeaders`, which only controls browser preflight. The default forwards
+`Accept`, `Content-Type`, conditional cache headers, `Origin`, and `User-Agent`.
+An empty array forwards no client-supplied headers; proxy-generated
+`X-Forwarded-*` and `Via` headers are still added. Hop-by-hop, `Host`, and
+`Content-Length` headers cannot be allowlisted. Add `authorization` only if
+clients should pass their credential upstream; a configured target Basic Auth
+credential takes precedence.
 
 Build the same jar with the BFF entry point:
 
@@ -113,7 +134,7 @@ that option:
 docker run --rm --name appbff-local \
   --add-host=host.docker.internal:host-gateway \
   -p 8080:8080 \
-  -e TARGET_URL=http://host.docker.internal:8983 \
+  -e TARGET_URL=http://host.docker.internal:8983/solr/mycollection \
   -v "$PWD/allowed.json:/app/allowed.json:ro" \
   appbff:local
 ```
@@ -132,12 +153,14 @@ curl -i http://localhost:8080/healthcheck
 curl -iG \
   --data-urlencode 'q=*:*' \
   --data-urlencode 'rows=1000' \
-  http://localhost:8080/solr/mycollection/select
+  http://localhost:8080/select
 ```
 
 The second request demonstrates the configured `rows` maximum being enforced.
-The path and parameters must match the upstream deployment and the
-`allowed.json` allowlist. Use Ctrl+C to stop the foreground container. For a
+The request path is allowed by the default prefix and is appended to
+`TARGET_URL`; set `TARGET_URL` to include the collection base path, for example
+`http://host.docker.internal:8983/solr/mycollection`. The parameters must match
+the `allowed.json` allowlist. Use Ctrl+C to stop the foreground container. For a
 backend that requires Basic Auth, pass `TARGET_BASIC_AUTH_USER` and
 `TARGET_BASIC_AUTH_PASSWORD` from your local secret manager; do not put real
 credentials in the image or commit them.
@@ -201,7 +224,7 @@ curl -k "https://localhost:8443/solr/mycollection/select?q=*:*&rows=9999"
 | `PARAM_ROWS_MAX` | `100` | Standard proxy maximum `rows` (clamped). |
 | `PARAM_START_MAX` | `-1` | Standard proxy maximum `start` (`-1` = unbounded). |
 | `PARAM_REJECT_INVALID` | `true` | Reject invalid values with 400; else reset to default. |
-| `BFF_ALLOWED_FILE` | `allowed.json` | BFF-only path to the JSON file containing the query allowlist, validation rules, and CORS settings. |
+| `BFF_ALLOWED_FILE` | `allowed.json` | BFF-only path to the JSON file containing path and query allowlists, validation rules, and CORS settings. |
 
 ## Layout
 

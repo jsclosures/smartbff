@@ -2,6 +2,7 @@ package com.harcor.proxy;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
@@ -10,6 +11,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class BffUpstreamResponseTest {
@@ -20,8 +22,12 @@ class BffUpstreamResponseTest {
         byte[] targetBody = new byte[]{
                 0x00, 0x01, (byte) 0x80, (byte) 0xff, 0x7f, 0x0a
         };
+        AtomicReference<String> upstreamAccept = new AtomicReference<>();
+        AtomicReference<String> upstreamUnlistedHeader = new AtomicReference<>();
         HttpServer target = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         target.createContext("/", exchange -> {
+            upstreamAccept.set(exchange.getRequestHeaders().getFirst("Accept"));
+            upstreamUnlistedHeader.set(exchange.getRequestHeaders().getFirst("X-Client-Secret"));
             exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
             exchange.getResponseHeaders().set("X-Target-Response", "untouched");
             exchange.sendResponseHeaders(206, targetBody.length);
@@ -41,13 +47,18 @@ class BffUpstreamResponseTest {
             AppBff.BffParameterPolicy bffPolicy =
                     AppBff.BffParameterPolicy.load(Path.of("allowed.json"));
             App.ProxyHandler proxyHandler = new App.ProxyHandler(
-                    config, App.buildClient(config), bffPolicy.pagingPolicy(), bffPolicy.cors);
+                    config, App.buildClient(config), bffPolicy.pagingPolicy(), bffPolicy.cors,
+                    bffPolicy.forwardedRequestHeaders);
             bff = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             bff.createContext("/", new AppBff.BffHandler(bffPolicy, proxyHandler));
             bff.start();
 
             URI bffUri = URI.create("http://127.0.0.1:" + bff.getAddress().getPort() + "/select");
-            HttpRequest request = HttpRequest.newBuilder(bffUri).GET().build();
+            HttpRequest request = HttpRequest.newBuilder(bffUri)
+                    .header("Accept", "application/json")
+                    .header("X-Client-Secret", "must-not-forward")
+                    .GET()
+                    .build();
             HttpResponse<byte[]> response = HttpClient.newHttpClient().send(
                     request, HttpResponse.BodyHandlers.ofByteArray());
 
@@ -57,6 +68,9 @@ class BffUpstreamResponseTest {
                     response.headers().firstValue("Content-Type").orElse(null));
             assertEquals("untouched",
                     response.headers().firstValue("X-Target-Response").orElse(null));
+            assertEquals("application/json", upstreamAccept.get());
+            assertNull(upstreamUnlistedHeader.get(),
+                    "headers not named in allowed.json must not reach the target");
         } finally {
             if (bff != null) {
                 bff.stop(0);
